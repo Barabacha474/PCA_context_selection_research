@@ -1,0 +1,46 @@
+reference_method: fps
+
+data:
+  pool_path: data/pools/PLACEHOLDER.parquet
+  cache_dir: data/embeddings
+
+encoders:
+  selection: configs/embed/selection_encoder.yaml
+  eval: configs/embed/eval_encoder.yaml
+
+selectors:
+  - name: random
+    params: {}
+    pass_anchor: false
+  - name: relevance
+    params: {}
+    pass_anchor: true
+  - name: mmr
+    params: {lambda_: 0.7}
+    pass_anchor: true
+  - name: mmr_dynamic
+    params: {lambda_: 0.7, warmup: random}
+    pass_anchor: false
+  - name: fps
+    params: {metric: euclidean, warmup: random}
+    pass_anchor: false
+  - name: static_pca
+    params: {k: 5, warmup: random}
+    pass_anchor: false
+  - name: iterative_pca
+    params: {k: 5, warmup: random}
+    pass_anchor: false
+
+budgets: [1024, 2048, 4096, 8192, 16384]   # стартовый набор; скорректировать после шага 1
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+metrics:
+  - name: mean_pairwise
+    params: {}
+  - name: coverage
+    params: {}
+  - name: vendi
+    params: {gamma: 1.0}
+
+output_dir: results/metrics
+sweep_name: cross_placeholder

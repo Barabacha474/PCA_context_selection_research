@@ -1,0 +1,38 @@
+source:
+  adapter: tinystories
+  cache_path: data/raw/tinystories.parquet
+  split: train
+  limit: 10000
+  force_download: false
+  params: {}
+
+tokenizer:
+  name: hf
+  params:
+    model_id: NousResearch/Meta-Llama-3-8B
+    add_special_tokens: false
+
+passageize:
+  passage_tokens: 128
+  min_passage_tokens: 32
+  out_path: data/passages/tinystories.parquet
+
+split:
+  train_frac: 0.8
+  seed: 0
+
+pools:
+  primary:
+    n_passages: 5000
+    seed: 0
+    min_tokens: 32
+    max_tokens: 128
+    allow_short: true
+    out_path: data/pools/tinystories_primary.parquet
+  ood:
+    n_passages: 1000
+    seed: 0
+    min_tokens: 32
+    max_tokens: 128
+    allow_short: true
+    out_path: data/pools/tinystories_ood.parquet

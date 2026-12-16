@@ -182,7 +182,8 @@ def run_sweep(
                 s["name"],
             )
             params.pop("seed")
-        selector_specs.append((s["name"], params))
+        pass_anchor = bool(s.get("pass_anchor", True))
+        selector_specs.append((s["name"], params, pass_anchor))
     metrics = [
         get_metric(m["name"], **m.get("params", {}))
         for m in cfg["metrics"]
@@ -210,12 +211,13 @@ def run_sweep(
     n_total = len(selector_specs) * len(seeds) * len(budgets)
     n_done = 0
     t_sweep = time.perf_counter()
-    for sel_name, sel_params in selector_specs:
+    for sel_name, sel_params, pass_anchor in selector_specs:
         for seed in seeds:
             for budget in budgets:
                 selector = get_selector(sel_name, seed=seed, **sel_params)
+                anchor = core_emb if pass_anchor else None
                 res = selector.select(
-                    sel_emb, pool_tokens, budget=budget, core_emb=core_emb,
+                    sel_emb, pool_tokens, budget=budget, core_emb=anchor,
                 )
                 sel_eval = (
                     eval_emb[res.indices] if len(res) > 0 else eval_emb[:0]
@@ -290,7 +292,9 @@ def run_sweep(
             "class": eval_enc.__class__.__name__,
             "fingerprint": eval_enc.fingerprint(),
         },
-        "selectors": [s[0] for s in selector_specs],
+        "selectors": [
+            {"name": n, "pass_anchor": pa} for n, _, pa in selector_specs
+        ],
         "budgets": budgets,
         "seeds": seeds,
         "metric_keys": metric_keys,

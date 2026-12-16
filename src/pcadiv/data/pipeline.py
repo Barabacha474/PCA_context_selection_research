@@ -17,7 +17,7 @@ from typing import Callable
 
 import pandas as pd
 
-from pcadiv.data.download import load_writingprompts
+from pcadiv.data.download import get_dataset_adapter
 from pcadiv.data.passageize import passageize
 from pcadiv.data.pools import build_pool, save_pool
 from pcadiv.data.splits import split_ids
@@ -60,10 +60,25 @@ def run_data_prep(
         raises on overlap rather than returning a false flag).
     """
     log = get_logger("data_pipeline")
-    load_fn = load_fn or load_writingprompts
 
     # ---- 1. Stories --------------------------------------------------
     src = cfg["source"]
+
+    adapter_params: dict = {}
+    if load_fn is None:
+        adapter_name = src.get("adapter", "writingprompts")
+        adapter = get_dataset_adapter(adapter_name)
+        load_fn = adapter.load
+        adapter_params = dict(src.get("params") or {})
+        log.info("using dataset adapter: %s", adapter_name)
+    else:
+        # Test-injected load_fn: keep the legacy hf_dataset kwarg for
+        # backward compatibility with existing tests.
+        pass
+
+    if "hf_dataset" in src and "hf_dataset" not in adapter_params:
+        adapter_params["hf_dataset"] = src["hf_dataset"]
+
     if skip_download:
         cache_path = Path(src["cache_path"])
         if not cache_path.exists():
@@ -83,7 +98,7 @@ def run_data_prep(
             split=src.get("split", "train"),
             limit=src.get("limit"),
             force_download=src.get("force_download", False),
-            hf_dataset=src["hf_dataset"],
+            **adapter_params,
         )
         log.info("loaded %d stories", len(stories))
 
