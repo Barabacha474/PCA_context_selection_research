@@ -5,41 +5,74 @@ PCA-guided selection of diverse fictional context under a fixed token budget.
 Research project on whether iteratively updated PCA subspaces can be used
 as a novelty measure for selecting semantically diverse context for LLMs.
 
-## Key finding so far
+## TL;DR
 
-Iterative PCA beats Farthest Point Sampling on Vendi Score at token
-budgets >= 8192, while selecting 60-65% different passages. With a
-randomized warm-up (10 seeds) the advantage is statistically significant
-(bootstrap CI excludes 0) and holds across 5 selection encoders x 3 eval
-encoders, on held-out (OOD) stories and on an artifact-filtered pool;
-the effect size is modest (typically +2..+5% Vendi at 32k). The earlier
-coverage-radius advantage does not survive these checks. Below ~8192
-tokens the methods are near-equivalent; the exact threshold depends on
-the encoder. See `docs/04_findings.md` and `docs/05_essential_results.md`.
+Iterative PCA beats Farthest Point Sampling (FPS) on Vendi Score at token
+budgets >= 8192 (with 256-token passages) while selecting 60-65% different
+passages. With randomized warm-up and 10 seeds, the advantage is
+statistically significant (paired bootstrap CI excludes 0) across four
+datasets:
 
-## Quick install
+| Dataset        | Effect starts at | Peak delta Vendi (ipa - fps) |
+|----------------|------------------|------------------------------|
+| WritingPrompts | 8192             | +0.25 (32k)                  |
+| XStoryCloze    | 8192             | +0.19 (16k)                  |
+| TinyStories    | 2048             | +0.44 (8k)                   |
+| ROCStories v3  | 16384            | +0.17 (32k)                  |
+
+On ROCStories v3 at 2048-4096, iterative PCA is significantly *worse*
+than FPS (delta -0.27, -0.20). See `docs/04_findings.md` sections
+3.9-3.11.
+
+## Requirements
+
+- Python 3.10-3.12 (3.13 works with caveats; see `docs/02_project.md` section 14)
+- ~5 GB free disk (models, HF cache, datasets, embeddings)
+- CPU sufficient; GPU optional (`device: auto` in encoder YAML)
+- Internet for Hugging Face downloads
+
+Model and dataset downloads happen automatically on first use via
+`transformers` / `sentence-transformers` / `datasets` and are cached
+under `~/.cache/huggingface/`. No manual downloads, no external servers
+required.
+
+## Installation
 
 ```bash
 git clone <repo-url> pca_context_selection
 cd pca_context_selection
+
 python -m venv .venv
-source .venv/bin/activate    # Windows: .venv\Scripts\Activate.ps1
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+
 pip install -e ".[dev,data,encoders]"
 pytest tests/ -v
 ```
 
-Requires Python 3.10-3.12 (3.13 works with caveats, see `docs/02_project.md`).
+Expected: ~415+ tests green, 4-6 skipped (slow model tests). Use
+`PCADIV_RUN_SLOW=1 pytest tests/ -v` to also run network-dependent
+model tests.
 
-## Quickstart
+## Quickstart (one dataset, end to end)
 
 ```bash
-# Prepare data (downloads WritingPrompts, ~5 min)
-python experiments/run_data_prep.py --override source.limit=5000
+# 1. Prepare data: download -> passageize -> split -> pools
+python experiments/run_data_prep.py \
+    --config configs/data/writingprompts.yaml \
+    --override source.limit=5000 \
+    --override pools.primary.n_passages=2000 \
+    --override pools.ood.n_passages=200
 
-# Run a selection sweep
-python experiments/run_selection_sweep.py --sweep-name my_run
+# 2. Run selection sweep (7 methods x 10 seeds x 5 budgets)
+python experiments/run_selection_sweep.py \
+    --config configs/experiments/cross_dataset_sweep.yaml \
+    --pool data/pools/primary.parquet \
+    --sweep-name my_run
 
-# Inspect results
+# 3. Inspect
 python -c "
 import pandas as pd
 agg = pd.read_parquet('results/metrics/my_run_agg.parquet')
@@ -48,74 +81,212 @@ print(agg.pivot(index='target_budget', columns='method',
 "
 ```
 
-Full walkthrough in `docs/02_project.md`, section 2.
+First run downloads the dataset (~600 MB for WritingPrompts) and two
+encoder models (~500 MB total). Subsequent runs are offline: passages,
+pools, and embeddings are cached under `data/` (keyed by encoder
+fingerprint + SHA-1 of texts).
+
+## Datasets
+
+Four datasets are supported out of the box. Each has a config in
+`configs/data/<name>.yaml` and a dataset adapter in
+`src/pcadiv/data/adapters.py`.
+
+| Dataset        | HF id                          | Split | passage_tokens | Notes                     |
+|----------------|--------------------------------|-------|----------------|---------------------------|
+| WritingPrompts | `euclaise/writingprompts`      | train | 256            | original; ~300k stories   |
+| ROCStories     | `hamishivi/ROCStories`         | train | 64             | 5-sentence, median 51 tok |
+| XStoryCloze    | `juletxara/xstory_cloze`       | eval  | 64             | config `en`, eval = 1511  |
+| TinyStories    | `roneneldan/TinyStories`       | train | 128            | synthetic; ~2M stories    |
+
+To add a new dataset, see `docs/02_project.md` section 13.7.
+
+## Reproducing all results
+
+Data and results are not committed (see `.gitignore`: `/data/`,
+`/results/`). Every number, table, and figure in the report is
+re-generated by the commands below.
+
+### Data preparation (one-time, per dataset)
+
+```bash
+# WritingPrompts (original)
+python experiments/run_data_prep.py --config configs/data/writingprompts.yaml
+
+# ROCStories (pool 5000)
+python experiments/run_data_prep.py --config configs/data/rocstories.yaml \
+    --override source.limit=20000 \
+    --override pools.primary.n_passages=5000 \
+    --override pools.ood.n_passages=500 \
+    --force-passageize
+
+# XStoryCloze (pool 1200)
+python experiments/run_data_prep.py --config configs/data/xstorycloze.yaml
+
+# TinyStories (pool 5000)
+python experiments/run_data_prep.py --config configs/data/tinystories.yaml
+```
+
+### Selection sweeps (randomized warm-up, 10 seeds, reference = fps)
+
+```bash
+python experiments/run_selection_sweep.py \
+    --config configs/experiments/cross_dataset_sweep.yaml \
+    --pool data/pools/rocstories_primary.parquet \
+    --sweep-name rocstories_main_v3 \
+    --override budgets="[1024,2048,4096,8192,16384,32768]"
+
+python experiments/run_selection_sweep.py \
+    --config configs/experiments/cross_dataset_sweep.yaml \
+    --pool data/pools/xstorycloze_primary.parquet \
+    --sweep-name xstorycloze_main_v2 \
+    --override budgets="[1024,2048,4096,8192,16384]"
+
+python experiments/run_selection_sweep.py \
+    --config configs/experiments/cross_dataset_sweep.yaml \
+    --pool data/pools/tinystories_primary.parquet \
+    --sweep-name tinystories_main_v2 \
+    --override budgets="[2048,4096,8192,16384,32768]"
+```
+
+### Spectral analysis
+
+```bash
+python experiments/run_spectral_analysis.py \
+    --pool data/pools/rocstories_primary.parquet \
+    --out-dir results/spectral/rocstories
+python experiments/run_spectral_analysis.py \
+    --pool data/pools/xstorycloze_primary.parquet \
+    --out-dir results/spectral/xstorycloze
+python experiments/run_spectral_analysis.py \
+    --pool data/pools/tinystories_primary.parquet \
+    --out-dir results/spectral/tinystories
+```
+
+### All figures
+
+```bash
+python scripts/make_cross_dataset_plots.py
+```
+
+Writes to `results/figures/cross_dataset/`:
+- `vendi_*.png`, `delta_*.png` - per-dataset Vendi curves and delta vs FPS
+- `delta_combined.png` - all datasets on one panel
+- `spectral_comparison.png` - frac_signal, PR, top-10 across pools
+- `threshold_scatter.png` - delta vs |S|/sqrt(N) (mechanism check)
+- `threshold_scatter.csv` - underlying numbers
+
+### Original WritingPrompts sweep (reference artifact)
+
+```bash
+python experiments/run_data_prep.py --config configs/data/writingprompts.yaml
+python experiments/run_selection_sweep.py \
+    --config configs/experiments/main_sweep.yaml \
+    --sweep-name main
+```
+
+See `docs/04_findings.md` for the numbers behind each figure; section 8
+lists what not to re-run.
 
 ## What's inside
 
-Seven selectors, three metrics, four encoder backends — all swappable
-via YAML, no code changes required:
+Five families of pluggable components, all swappable via YAML - no code
+changes needed to add a new method:
 
+- **Dataset adapters**: `writingprompts`, `rocstories`, `xstorycloze`,
+  `tinystories`
+- **Encoders**: `hashing` (offline), `st`, `hf_mean`, `hf_cls`
+- **Tokenizers**: `regex` (offline), `tiktoken`, `hf`
 - **Selectors**: `random`, `relevance`, `mmr`, `mmr_dynamic`, `fps`,
   `static_pca`, `iterative_pca`
 - **Metrics**: `mean_pairwise`, `coverage`, `vendi`
-- **Encoders**: `hashing` (offline), `st`, `hf_mean`, `hf_cls`
-- **Tokenizers**: `regex` (offline), `tiktoken`, `hf`
+
+Two independent encoders are used throughout: one for selection
+(`all-MiniLM-L6-v2`), one for evaluation (`bert_uncased_L-2_H-128_A-2`).
+The code enforces they differ (see Caveats).
 
 ## Documentation
 
-NOT SUBMITED YET
+| File                            | Contents                                                |
+|---------------------------------|---------------------------------------------------------|
+| `docs/01_proposal.md`           | Research question, method, baselines, risks (RU)        |
+| `docs/02_project.md`            | Architecture, contracts, how to extend (RU)             |
+| `docs/03_experiments.md`        | Planned experiments with priorities (RU)                |
+| `docs/04_findings.md`           | What's already established - read before running (RU)   |
+| `docs/05_essential_results.md`  | Essential experiments results and artifacts (RU)        |
 
-| File | Contents |
-|------|----------|
-| `docs/01_proposal.md` | Scientific description: question, method, baselines, risks (RU) |
-| `docs/02_project.md` | Technical reference: architecture, contracts, how to extend (RU) |
-| `docs/03_experiments.md` | Planned experiments with priorities and recipes (RU) |
-| `docs/04_findings.md` | What's already established — read before running anything (RU) |
-| `docs/05_essential_results.md` | Essential experiments 3.1, 1.1, 1.2, 1.8, 3.4 (+ 3.3 pilot): results and artifacts (RU) |
-
-**Read `docs/04_findings.md` before running experiments.** It lists what
+**Read `docs/04_findings.md` before running anything.** It lists what
 has already been done and what not to re-run.
 
-## Requirements
+## Caveats
 
-- Python 3.10-3.12
-- ~5 GB disk (models, cache, dataset)
-- CPU sufficient; GPU optional (`device: auto` in encoder config)
-- Internet for Hugging Face (model and dataset downloads)
+1. **Small budgets hide the effect.** On WritingPrompts the iterative
+   PCA vs FPS difference appears only at budgets >= 8192 (with
+   `passage_tokens=256`). With 64-token passages (ROCStories,
+   XStoryCloze) the threshold is ~8192-16384; with 128-token passages
+   (TinyStories) it is from 2048. On ROCStories at 2048-4096 iterative
+   PCA is *worse* than FPS - see `docs/04_findings.md` section 3.10.
+2. **Selection encoder must differ from eval encoder.** The code
+   enforces this via fingerprint check. Using the same encoder for
+   both makes the evaluation biased - the method would optimize the
+   exact metric it is measured on.
+3. **Deterministic selectors need randomized warm-up.** FPS,
+   static_pca, iterative_pca are seed-invariant if the first passage
+   is fixed. `cross_dataset_sweep.yaml` sets `pass_anchor: false` and
+   `warmup: random` for these; without it all seeds give the same
+   result and the bootstrap CI degenerates to a point (see
+   `docs/04_findings.md` sections 5.1 and 8.1a).
+4. **Don't use `RegexTokenizer` for real experiments.** It over-counts
+   tokens by 1.5-2x compared to BPE tokenizers; all numbers will be
+   incomparable to the literature.
+5. **Old `_main` artifacts (no suffix) are stale.** They were produced
+   before the `pass_anchor` fix and have degenerate CIs. Use `_v2` /
+   `_v3` artifacts. See `docs/04_findings.md` section 8.1a.
+
+## Project structure
+
+Full tree in `docs/02_project.md` section 4. Key directories:
+
+- `src/pcadiv/` - installable package
+- `experiments/` - CLI wrappers (data prep, sweep, spectral analysis)
+- `scripts/` - plotting scripts (not part of the package)
+- `configs/` - YAML configs for datasets, encoders, experiments
+- `tests/` - unit + integration tests
+- `data/`, `results/` - artifacts (gitignored, re-generated)
 
 ## Testing
 
 ```bash
-pytest tests/ -v                          # fast, offline
-PCADIV_RUN_SLOW=1 pytest tests/ -v        # includes real models
+pytest tests/ -v                       # fast, offline
+PCADIV_RUN_SLOW=1 pytest tests/ -v     # includes real models + network
 ```
 
-~415 tests. Tests that need network or models are skipped by default.
+Covers: dataset adapters, encoders, tokenizers, selectors, metrics,
+pools, splits, configs, end-to-end pipeline (offline). Network-dependent
+tests are skipped unless `PCADIV_RUN_SLOW=1`.
 
-## Project status
+## Reproducibility
 
-Research in progress. Main results in `docs/04_findings.md`. Not yet
-published.
+`TeamName_Code.zip` (this repo) contains everything needed to reproduce
+the report. Data and results are not shipped - they are downloaded and
+generated by the commands above. Model downloads are automatic via
+Hugging Face libraries.
 
-## Caveats
+Full regeneration from scratch (single workstation, CPU):
+- Data prep: ~20 min (all four datasets)
+- Sweeps: ~30 min (7 methods x 10 seeds x 5-6 budgets x 4 datasets)
+- Spectral + figures: ~1 min
 
-Two things that trip people up:
-
-1. **Small budgets hide the effect.** The iterative PCA vs FPS difference
-   only appears at budgets >= 8192 tokens (with `passage_tokens=256`).
-   If you run with 512-4096, you'll see all methods give nearly identical
-   results — that is mathematically expected, not a bug. See
-   `docs/04_findings.md`, section 3.
-
-2. **Selection encoder must differ from eval encoder.** The code enforces
-   this via fingerprint check and will refuse to run if they match. Using
-   the same encoder for both makes the evaluation biased — the method
-   would optimize the exact metric it is being measured on.
+Numbers cited in the report correspond to sweeps with suffixes `_v2`,
+`_v3`; earlier `_main` artifacts (no suffix) were produced before the
+`pass_anchor` fix and have degenerate CIs (see `docs/04_findings.md`
+section 5.1).
 
 ## Contributing
 
-Internal team project. See `docs/02_project.md`, section 13 (recipes)
-for how to add new encoders, tokenizers, selectors, or metrics.
+Internal team project. See `docs/02_project.md` section 13 for recipes
+on adding new encoders, tokenizers, selectors, metrics, or dataset
+adapters.
 
 ## License
 
