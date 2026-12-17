@@ -30,6 +30,9 @@ __all__ = [
     "plot_diversity_vs_budget",
     "plot_delta_vs_reference",
     "plot_spectrum",
+    "plot_cross_dataset_delta",
+    "plot_spectral_comparison",
+    "plot_threshold_vs_sqrtn",
 ]
 
 
@@ -255,6 +258,186 @@ def plot_spectrum(
            f"{cls['n_signal']}/{len(eigs)} above MP)"
     )
     ax.grid(True, alpha=0.3, which="both")
+    ax.legend(loc="best", fontsize=9)
+    fig.tight_layout()
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+def plot_cross_dataset_delta(
+    datasets: list[tuple[str, pd.DataFrame]],
+    metric: str,
+    output_path: str | Path,
+    *,
+    method: str = "iterative_pca",
+    x: str = "target_budget",
+    method_col: str = "method",
+    dpi: int = 140,
+    title: str | None = None,
+) -> Path:
+    """Overlay paired delta (method − reference) across datasets.
+
+    Parameters
+    ----------
+    datasets
+        List of (label, compare_df). Each compare_df is the output of
+        paired_compare with columns {metric}_delta, {metric}_ci_low,
+        {metric}_ci_high, method, x.
+    method
+        Which method to plot (default "iterative_pca"). Other methods
+        are ignored.
+
+    Filled markers = CI excludes 0; open = CI includes 0.
+    """
+    plt = _mpl()
+    delta_col = f"{metric}_delta"
+    lo_col = f"{metric}_ci_low"
+    hi_col = f"{metric}_ci_high"
+
+    if not datasets:
+        raise ValueError("datasets is empty")
+    for _, cmp in datasets:
+        if delta_col not in cmp.columns:
+            raise KeyError(
+                f"{delta_col!r} not in compare DataFrame; "
+                f"available: {sorted(cmp.columns)}"
+            )
+
+    fig, ax = plt.subplots(figsize=(8.5, 5.2), dpi=dpi)
+    for i, (label, cmp) in enumerate(datasets):
+        sub = cmp[cmp[method_col] == method].sort_values(x)
+        if len(sub) == 0:
+            continue
+        color = _PALETTE[i % len(_PALETTE)]
+        xs = sub[x].to_numpy()
+        delta = sub[delta_col].to_numpy()
+        lo = sub[lo_col].to_numpy()
+        hi = sub[hi_col].to_numpy()
+        sig = (lo > 0) | (hi < 0)
+
+        ax.plot(xs, delta, color=color, linewidth=1.8, label=label)
+        ax.fill_between(xs, lo, hi, color=color, alpha=0.15, linewidth=0)
+        ax.scatter(xs[sig], delta[sig], color=color, s=70,
+                   edgecolor="black", linewidth=0.7, zorder=5)
+        ax.scatter(xs[~sig], delta[~sig], facecolor="white",
+                   edgecolor=color, s=70, linewidth=1.4, zorder=5)
+
+    ax.axhline(0.0, color="black", linewidth=0.8, linestyle="--", alpha=0.6)
+    ax.set_xlabel("Token budget")
+    ax.set_ylabel(f"Δ {metric} ({method} − fps)")
+    ax.set_title(title or f"Δ {metric} ({method} vs fps) across datasets")
+    ax.set_xscale("log", base=2)
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="best", fontsize=9)
+    ax.text(0.99, 0.01,
+            "filled = CI excludes 0; open = CI includes 0",
+            transform=ax.transAxes, ha="right", va="bottom",
+            fontsize=8, color="#444")
+    fig.tight_layout()
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+def plot_spectral_comparison(
+    pools: list[tuple[str, dict]],
+    output_path: str | Path,
+    *,
+    dpi: int = 140,
+) -> Path:
+    """1x3 bar chart comparing spectral summaries across pools.
+
+    pools
+        List of (label, summary_dict). summary_dict is the JSON output
+        of ``spectral_summary`` (analysis/spectral.py), with keys
+        ``frac_signal``, ``participation_ratio``,
+        ``explained_variance_at_k``.
+    """
+    plt = _mpl()
+    if not pools:
+        raise ValueError("pools is empty")
+    labels = [p[0] for p in pools]
+    frac_sig = [p[1]["frac_signal"] for p in pools]
+    pr = [p[1]["participation_ratio"] for p in pools]
+    top10 = [p[1]["explained_variance_at_k"]["10"] for p in pools]
+
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.5), dpi=dpi)
+    for ax, values, ylabel in [
+        (axes[0], frac_sig, "frac_signal (n_signal / d)"),
+        (axes[1], pr, "Participation ratio"),
+        (axes[2], top10, "explained variance @ top-10"),
+    ]:
+        bars = ax.bar(
+            range(len(labels)), values,
+            color=[_PALETTE[i % len(_PALETTE)] for i in range(len(labels))],
+        )
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels, rotation=30, ha="right")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, alpha=0.3, axis="y")
+        for bar, v in zip(bars, values):
+            ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height(),
+                    f"{v:.2f}", ha="center", va="bottom", fontsize=9)
+
+    fig.suptitle("Spectral comparison across pools")
+    fig.tight_layout()
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+def plot_threshold_vs_sqrtn(
+    df: pd.DataFrame,
+    output_path: str | Path,
+    *,
+    x: str = "ratio",
+    y: str = "delta",
+    dataset_col: str = "dataset",
+    sig_col: str = "sig",
+    dpi: int = 140,
+) -> Path:
+    """Scatter of Δ vs |S|/√N, colored by dataset.
+
+    Visualises the mechanism hypothesis: threshold where ipa > fps
+    sits near |S| ≈ √N. Filled markers = CI excludes 0; open = CI
+    includes 0.
+    """
+    plt = _mpl()
+    fig, ax = plt.subplots(figsize=(8.5, 5.2), dpi=dpi)
+
+    datasets = df[dataset_col].unique()
+    for i, ds in enumerate(datasets):
+        sub = df[df[dataset_col] == ds]
+        color = _PALETTE[i % len(_PALETTE)]
+        sig = sub[sig_col].astype(bool)
+        ax.scatter(sub.loc[sig, x], sub.loc[sig, y],
+                   color=color, s=70, marker="o",
+                   edgecolor="black", linewidth=0.7,
+                   label=ds, zorder=5)
+        ax.scatter(sub.loc[~sig, x], sub.loc[~sig, y],
+                   facecolor="white", edgecolor=color, s=70, marker="o",
+                   linewidth=1.4, zorder=5)
+
+    ax.axhline(0.0, color="black", linewidth=0.8, linestyle="--", alpha=0.6)
+    ax.axvline(1.0, color="red", linewidth=1.0, linestyle=":", alpha=0.7)
+    ylim = ax.get_ylim()
+    ax.text(1.0, ylim[0] + (ylim[1] - ylim[0]) * 0.02, "  |S| = √N",
+            color="red", fontsize=10, va="bottom")
+
+    ax.set_xlabel("|S| / √N")
+    ax.set_ylabel("Δ Vendi (iterative_pca − fps)")
+    ax.set_title("Effect vs |S|/√N: filled = significant, open = not")
+    ax.set_xscale("log")
+    ax.grid(True, alpha=0.3)
     ax.legend(loc="best", fontsize=9)
     fig.tight_layout()
 
